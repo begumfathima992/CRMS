@@ -7,11 +7,12 @@ const projectRoot = path.resolve(serverDirectory, '..');
 // server/.env wins over the project-root .env; ENV_FILE overrides both.
 dotenv.config({ path: process.env.ENV_FILE ?? [path.join(serverDirectory, '.env'), path.join(projectRoot, '.env')] });
 
-for (const name of ['DATABASE_URL', 'JWT_SECRET', 'CLIENT_URL']) {
+for (const name of ['DATABASE_URL', 'JWT_SECRET']) {
   if (!process.env[name]) throw new Error(`Missing required environment variable: ${name}`);
 }
 
-const clientUrls = process.env.CLIENT_URL.split(',').map((url) => url.trim()).filter(Boolean);
+// Optional: extra browser origins allowed by CORS. The app's own address never needs listing.
+const clientUrls = (process.env.CLIENT_URL ?? '').split(',').map((url) => url.trim()).filter(Boolean);
 for (const url of clientUrls) {
   let valid = false;
   try { valid = new URL(url).origin === url; } catch { /* invalid */ }

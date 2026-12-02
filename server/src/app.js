@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -14,22 +16,32 @@ import { requireAuth, adminOnly, setSessionCookie, clearSessionCookie } from './
 import { cleanCrId, isValidCrId, CR_ID_FORMAT_MESSAGE } from './crId.js';
 
 export const app = express();
+const production = process.env.NODE_ENV === 'production';
+
+// In production Express also serves the built React app (one service, one address).
+const srcDir = path.dirname(fileURLToPath(import.meta.url));
+const clientDist = path.resolve(srcDir, '../../client/dist');
+export const frontend = { enabled: production, dir: clientDist, built: existsSync(path.join(clientDist, 'index.html')) };
 
 // ---------------------------------------------------------------- setup
 
+// Render (and most hosts) sit behind one proxy: trust it for the client IP (login rate limit) and https.
+if (production) app.set('trust proxy', 1);
 app.use(helmet());
 app.use((req, res, next) => {
   req.requestId = crypto.randomUUID();
   res.setHeader('X-Request-ID', req.requestId);
   next();
 });
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || config.clientUrls.includes(origin)) return callback(null, true);
-    return callback(Object.assign(new Error('This address is not allowed to use the app.'), { status: 403, deniedOrigin: origin }));
-  },
-  credentials: true,
-  exposedHeaders: ['X-Request-ID'],
+// Same-origin requests (the page and API on one address, as in production and through the Vite proxy) are
+// always allowed. CLIENT_URL only lists extra origins that may call the API from elsewhere.
+app.use(cors((req, callback) => {
+  const origin = req.get('Origin');
+  const sameOrigin = origin === `${req.protocol}://${req.get('host')}`;
+  if (!origin || sameOrigin || config.clientUrls.includes(origin)) {
+    return callback(null, { origin: true, credentials: true, exposedHeaders: ['X-Request-ID'] });
+  }
+  return callback(Object.assign(new Error('This address is not allowed to use the app.'), { status: 403, deniedOrigin: origin }));
 }));
 app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
@@ -319,6 +331,22 @@ app.get('/api/files/:id', route(async (req, res) => {
     if (!res.headersSent) res.status(500).json({ error: 'The file could not be read.', requestId: req.requestId });
   });
 }));
+
+// ---------------------------------------------------------------- frontend (production)
+
+if (production) {
+  app.use(express.static(clientDist, {
+    index: false,
+    // Vite puts a content hash in asset file names, so they can be cached for a long time.
+    setHeaders: (res, file) => res.set('Cache-Control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'),
+  }));
+  // Every other GET that isn't /api gets the React app, so React Router pages work on refresh.
+  app.get(/^(?!\/api(?:\/|$))/, (req, res, next) => {
+    if (!frontend.built) return res.status(503).type('text').send('The frontend has not been built. Run: npm run build');
+    res.set('Cache-Control', 'no-cache');
+    return res.sendFile(path.join(clientDist, 'index.html'), (error) => error && next(error));
+  });
+}
 
 // ---------------------------------------------------------------- errors
 

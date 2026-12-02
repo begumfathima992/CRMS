@@ -237,4 +237,7 @@ test('errors carry a request ID and never a stack trace; LAN origin is allowed',
     assert.equal(preflight.headers['access-control-allow-origin'], origin);
   }
   assert.equal((await request(app).get('/api/auth/me').set('Origin', 'http://evil.example')).status, 403);
+  // Same-origin requests (page and API on one address, e.g. on Render) don't need to be in CLIENT_URL.
+  const sameSite = await request(app).post('/api/auth/login').set('Host', 'crms.example.test').set('Origin', 'http://crms.example.test').send({});
+  assert.equal(sameSite.status, 400, 'reaches the login handler instead of a CORS 403');
 });

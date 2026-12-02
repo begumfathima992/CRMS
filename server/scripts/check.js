@@ -49,7 +49,8 @@ const validOrigins = clientOrigins.length > 0 && clientOrigins.every((origin) =>
     return false;
   }
 });
-if (validOrigins) pass('CLIENT_URL', `valid browser origins: ${clientOrigins.join(', ')}`);
+if (clientOrigins.length === 0) pass('CLIENT_URL', 'not set: only same-origin requests are allowed (fine for one-address deployments)');
+else if (validOrigins) pass('CLIENT_URL', `valid browser origins: ${clientOrigins.join(', ')}`);
 else fail('CLIENT_URL', 'must contain one or more comma-separated browser origins');
 
 let pool;

@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  // `npm run build` writes here; in production Express serves this folder (see server/src/app.js).
+  build: { outDir: 'dist', emptyOutDir: true },
   server: {
     // Listen on the network so phones/tablets on the same Wi-Fi can open http://<this-computer's-IP>:5173
     host: true,

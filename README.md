@@ -104,6 +104,21 @@ npm test
 npm run build
 ```
 
-## Deploying
+## Deploying (Render or similar)
 
-Serve `client/dist` and the API from the same HTTPS address (a reverse proxy sends `/api` to the Express server). Set `NODE_ENV=production`, set `CLIENT_URL` to the HTTPS address, keep `UPLOAD_DIR` on private, backed-up storage, and run `npm run migrate` on each deploy. Don't run `npm run seed` in production.
+In production one Node service serves both the API (`/api/...`) and the built React app from `client/dist`, on one HTTPS address.
+
+Render web service settings (repo root, branch `simple-crms`):
+
+| Setting | Value |
+| --- | --- |
+| Build command | `npm ci --include=dev && npm run build --workspaces --if-present` |
+| Pre-deploy command | `npm run migrate` |
+| Start command | `npm start` |
+| Environment | `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET` (and `UPLOAD_DIR`, see below) |
+
+- `--include=dev` is needed because the client build uses TypeScript, a dev dependency, and npm skips dev dependencies when `NODE_ENV=production`.
+- On startup the log says `Serving frontend from …/client/dist`. If it shows a warning instead, the build didn't produce `client/dist/index.html`.
+- `CLIENT_URL` isn't needed: the site and API share one address.
+- **Uploaded files need a persistent disk.** A Render service's own disk is wiped on every deploy and restart. Add a Render Disk (e.g. mounted at `/var/data`) and set `UPLOAD_DIR=/var/data/uploads`. Use a managed PostgreSQL with backups.
+- Don't run `npm run seed` in production; create the first admin with it once only if you must, then change the password.
