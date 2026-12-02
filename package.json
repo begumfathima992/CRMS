@@ -10,7 +10,7 @@
     "build": "npm run build --workspace=@community-rise/crms-client",
     "start": "npm run migrate --workspace server && npm run start --workspace server",
     "migrate": "npm run migrate --workspace server",
-    "seed": "npm run seed --workspace server",
+    "seed": "npm run seed --workspace server --",
     "check": "npm run check --workspace server",
     "test": "npm run test --workspace server && npm run test --workspace client"
   },
