@@ -112,12 +112,12 @@ Render web service settings (repo root, branch `simple-crms`):
 
 | Setting | Value |
 | --- | --- |
-| Build command | `npm ci --include=dev && npm run build --workspaces --if-present` |
+| Build command | `npm ci && npm run build --workspaces --if-present` |
 | Pre-deploy command | `npm run migrate` |
 | Start command | `npm start` |
 | Environment | `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET` (and `UPLOAD_DIR`, see below) |
 
-- `--include=dev` is needed because the client build uses TypeScript, a dev dependency, and npm skips dev dependencies when `NODE_ENV=production`.
+- The repo's `.npmrc` makes `npm ci` install dev dependencies even when `NODE_ENV=production`; the client build needs TypeScript, a dev dependency.
 - On startup the log says `Serving frontend from …/client/dist`. If it shows a warning instead, the build didn't produce `client/dist/index.html`.
 - `CLIENT_URL` isn't needed: the site and API share one address.
 - **Uploaded files need a persistent disk.** A Render service's own disk is wiped on every deploy and restart. Add a Render Disk (e.g. mounted at `/var/data`) and set `UPLOAD_DIR=/var/data/uploads`. Use a managed PostgreSQL with backups.
