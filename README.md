@@ -122,5 +122,5 @@ Render web service settings (repo root, branch `simple-crms`):
 - `CLIENT_URL` isn't needed: the site and API share one address.
 - **Uploaded files need a persistent disk.** A Render service's own disk is wiped on every deploy and restart. Add a Render Disk (e.g. mounted at `/var/data`) and set `UPLOAD_DIR=/var/data/uploads`. Use a managed PostgreSQL with backups.
 - To create the first logins on Render, run the seed once from your own computer against the Render database, with your own passwords:
-  `DATABASE_URL='<External Database URL>?sslmode=require' SEED_ADMIN_PASSWORD='…' SEED_STAFF_PASSWORD='…' npm run seed`
-  It also adds three sample records you can delete. Change the passwords after the first login.
+  `DATABASE_URL='<External Database URL>?sslmode=require' SEED_ADMIN_PASSWORD='…' SEED_STAFF_PASSWORD='…' npm run seed -- --users-only`
+  `--users-only` creates just the two logins (no sample records). Change the passwords after the first login.

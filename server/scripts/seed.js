@@ -1,5 +1,5 @@
 // Seeds 1 admin, 1 staff user and 3 fictional records (CR-2026-011 to CR-2026-013) with sample files.
-// Safe to run again: users get their seed password back, existing records are left alone.
+// Pass --users-only to skip the sample records. Safe to run again: users get their seed password back, existing records are left alone.
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -100,8 +100,11 @@ try {
     console.log(`User ${user.email} (${user.role}) ready`);
   }
 
-  await fs.mkdir(config.uploadDir, { recursive: true, mode: 0o700 });
-  for (const record of records) {
+  // --users-only: just the two logins, e.g. when seeding a hosted database from your own computer
+  // (sample files would otherwise be written to this computer's disk, not the server's).
+  const usersOnly = process.argv.includes('--users-only');
+  if (!usersOnly) await fs.mkdir(config.uploadDir, { recursive: true, mode: 0o700 });
+  for (const record of usersOnly ? [] : records) {
     const written = [];
     try {
       const created = await inTransaction(async (client) => {
