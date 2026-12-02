@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch src/index.js",
+    "build": "echo no build step",
     "start": "node src/index.js",
     "migrate": "node scripts/migrate.js",
     "seed": "node scripts/seed.js",
