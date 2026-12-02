@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"npm:dev --workspace server\" \"npm:dev --workspace client\"",
     "build": "npm run build --workspace=@community-rise/crms-client",
-    "start": "npm run start --workspace server",
+    "start": "npm run migrate --workspace server && npm run start --workspace server",
     "migrate": "npm run migrate --workspace server",
     "seed": "npm run seed --workspace server",
     "check": "npm run check --workspace server",

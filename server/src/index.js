@@ -9,6 +9,17 @@ if (frontend.enabled && frontend.built) {
     + 'Build the client first: npm run build --workspaces --if-present');
 }
 
+// Say clearly at startup if the database can't be used, instead of failing on the first login.
+try {
+  await pool.query('SELECT 1 FROM users LIMIT 1');
+  console.log('Database connected');
+} catch (error) {
+  console.error(error.code === '42P01'
+    ? 'DATABASE ERROR: the tables are missing. Run: npm run migrate'
+    : `DATABASE ERROR: cannot use DATABASE_URL (${error.code ?? ''} ${error.message}). `
+      + 'On Render, use the database\'s Internal Database URL; an External URL needs ?sslmode=require at the end.');
+}
+
 const server = app.listen(config.port, () => {
   console.log(`Community Rise CRMS listening on port ${config.port}`);
 });

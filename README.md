@@ -113,12 +113,14 @@ Render web service settings (repo root, branch `simple-crms`):
 | Setting | Value |
 | --- | --- |
 | Build command | `npm ci && npm run build --workspaces --if-present` |
-| Pre-deploy command | `npm run migrate` |
-| Start command | `npm start` |
+| Start command | `npm start` (creates or updates the database tables first, then starts the server) |
 | Environment | `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET` (and `UPLOAD_DIR`, see below) |
 
 - The repo's `.npmrc` makes `npm ci` install dev dependencies even when `NODE_ENV=production`; the client build needs TypeScript, a dev dependency.
-- On startup the log says `Serving frontend from …/client/dist`. If it shows a warning instead, the build didn't produce `client/dist/index.html`.
+- `DATABASE_URL`: use the Render database's **Internal Database URL**. An External URL (e.g. for running the seed from your own computer) needs `?sslmode=require` at the end.
+- On startup the log says `Database connected` (or a `DATABASE ERROR` line explaining what's wrong) and `Serving frontend from …/client/dist`. If it shows a warning instead, the build didn't produce `client/dist/index.html`.
 - `CLIENT_URL` isn't needed: the site and API share one address.
 - **Uploaded files need a persistent disk.** A Render service's own disk is wiped on every deploy and restart. Add a Render Disk (e.g. mounted at `/var/data`) and set `UPLOAD_DIR=/var/data/uploads`. Use a managed PostgreSQL with backups.
-- Don't run `npm run seed` in production; create the first admin with it once only if you must, then change the password.
+- To create the first logins on Render, run the seed once from your own computer against the Render database, with your own passwords:
+  `DATABASE_URL='<External Database URL>?sslmode=require' SEED_ADMIN_PASSWORD='…' SEED_STAFF_PASSWORD='…' npm run seed`
+  It also adds three sample records you can delete. Change the passwords after the first login.
