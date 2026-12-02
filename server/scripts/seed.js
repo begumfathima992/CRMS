@@ -1,133 +1,133 @@
+// Seeds 1 admin, 1 staff user and 3 fictional records (CR-2026-011 to CR-2026-013) with sample files.
+// Safe to run again: users get their seed password back, existing records are left alone.
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import zlib from 'node:zlib';
 import bcrypt from 'bcryptjs';
 import { pool, inTransaction } from '../src/db.js';
-import { encrypt } from '../src/crypto.js';
+import { config } from '../src/config.js';
 
-const passwords = {
-  admin: process.env.SEED_ADMIN_PASSWORD,
-  safeguarding: process.env.SEED_SAFEGUARDING_PASSWORD,
-  worker: process.env.SEED_WORKER_PASSWORD,
-};
-for (const [name, password] of Object.entries(passwords)) {
-  if (!password || password.length < 12) throw new Error(`${name} seed password must be at least 12 characters.`);
+const users = [
+  { email: 'admin@communityrise.local', role: 'admin', password: process.env.SEED_ADMIN_PASSWORD, variable: 'SEED_ADMIN_PASSWORD' },
+  { email: 'staff@communityrise.local', role: 'staff', password: process.env.SEED_STAFF_PASSWORD, variable: 'SEED_STAFF_PASSWORD' },
+];
+for (const user of users) {
+  if (!user.password || user.password.length < 12) throw new Error(`Set ${user.variable} in .env (at least 12 characters).`);
 }
 
-async function seedUser(name, email, role, workerId, password) {
-  const hash = await bcrypt.hash(password, 12);
-  const { rows } = await pool.query(
-    `INSERT INTO users(name,email,password_hash,role,worker_id)
-     VALUES($1,$2,$3,$4,$5)
-     ON CONFLICT(email) DO UPDATE SET name=EXCLUDED.name,password_hash=EXCLUDED.password_hash,
-       role=EXCLUDED.role,worker_id=EXCLUDED.worker_id,active=true
-     RETURNING id,name,email,role,worker_id`,
-    [name, email, hash, role, workerId],
-  );
-  return rows[0];
+/** A one-page PDF with lines of text. */
+function samplePdf(lines) {
+  const escape = (text) => text.replace(/[\\()]/g, (char) => `\\${char}`);
+  const content = `BT /F1 14 Tf 60 770 Td 22 TL ${lines.map((line) => `(${escape(line)}) '`).join(' ')} ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = Buffer.byteLength(pdf);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
 }
+
+/** A plain certificate-shaped PNG: a cream card with a green border. */
+function samplePng(width = 480, height = 340) {
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(1 + width * 3);
+    for (let x = 0; x < width; x++) {
+      const border = x < 16 || y < 16 || x >= width - 16 || y >= height - 16;
+      const band = y > 70 && y < 90 && x > 60 && x < width - 60;
+      const [r, g, b] = border || band ? [21, 93, 84] : [250, 246, 234];
+      row.set([r, g, b], 1 + x * 3);
+    }
+    rows.push(row);
+  }
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([Buffer.from(type), data])));
+    return Buffer.concat([length, Buffer.from(type), data, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const form = (crId, name) => ({
+  type: 'form', name: `${crId}-support-record.pdf`, mime: 'application/pdf',
+  bytes: samplePdf(['Community Rise - support record (SAMPLE)', '', `CR ID: ${crId}`, `Name: ${name}`, '', 'Fictional record for testing only.']),
+});
+const pdfCertificate = (name, course) => ({
+  type: 'certificate', name: `certificate-${course.toLowerCase().replace(/\W+/g, '-')}.pdf`, mime: 'application/pdf',
+  bytes: samplePdf(['Community Rise - certificate of participation (SAMPLE)', '', name, `took part in: ${course}`, '', 'Fictional certificate for testing only.']),
+});
+const pngCertificate = () => ({ type: 'certificate', name: 'certificate-scan.png', mime: 'image/png', bytes: samplePng() });
+
+const records = [
+  { crId: 'CR-2026-011', name: 'Alex Example', files: [form('CR-2026-011', 'Alex Example'), pdfCertificate('Alex Example', 'Cooking on a budget')] },
+  { crId: 'CR-2026-012', name: 'Sam Example', files: [form('CR-2026-012', 'Sam Example'), pdfCertificate('Sam Example', 'CV workshop'), pngCertificate()] },
+  { crId: 'CR-2026-013', name: 'Jo Example', files: [form('CR-2026-013', 'Jo Example')] },
+];
 
 try {
-  const admin = await seedUser('Community Rise Admin', 'admin@communityrise.local', 'admin', null, passwords.admin);
-  await seedUser('Community Rise Safeguarding Lead', 'safeguarding@communityrise.local', 'safeguarding_lead', null, passwords.safeguarding);
-  const workerOne = await seedUser('Jordan Example', 'jordan@communityrise.local', 'support_worker', 'SW-001', passwords.worker);
-  const workerTwo = await seedUser('Taylor Example', 'taylor@communityrise.local', 'support_worker', 'SW-002', passwords.worker);
+  const ids = {};
+  for (const user of users) {
+    const { rows } = await pool.query(
+      `INSERT INTO users(email, password_hash, role) VALUES ($1, $2, $3)
+       ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, active = true
+       RETURNING id`,
+      [user.email, await bcrypt.hash(user.password, 12), user.role],
+    );
+    ids[user.role] = rows[0].id;
+    console.log(`User ${user.email} (${user.role}) ready`);
+  }
 
-  await inTransaction(async (client) => {
-    const records = [
-      {
-        caseId: 'CR-2026-011', worker: workerOne, name: 'Alex Example', date: '2026-01-12', project: 'Community Support',
-        area: 'Bristol', status: 'open', circumstances: ['homeless / at risk'], goal: 'Find stable temporary accommodation',
-        firstContactDate: '2026-01-12', languageAccessNeeds: 'English', contactArrangement: 'contact as agreed',
-      },
-      {
-        caseId: 'CR-2026-012', worker: workerOne, name: 'Sam Example', date: '2026-02-04', project: 'Skills and Wellbeing',
-        area: 'Bristol', status: 'open', circumstances: ['single parent'], goal: 'Build confidence and access local support',
-        firstContactDate: '2026-02-04', languageAccessNeeds: 'English', contactArrangement: 'person will contact us',
-      },
-      {
-        caseId: 'CR-2026-013', worker: workerTwo, name: 'Morgan Example', date: '2026-03-19', project: 'Community Support',
-        area: 'Bath and North East Somerset', status: 'referred', circumstances: ['refugee / asylum'],
-        goal: 'Understand local services', firstContactDate: '2026-03-19', languageAccessNeeds: 'Interpreter preferred',
-        contactArrangement: 'contact as agreed',
-      },
-      {
-        caseId: 'CR-2026-014', worker: workerTwo, name: 'Casey Example', date: '2026-04-08', project: 'Skills and Wellbeing',
-        area: 'South Gloucestershire', status: 'closed', circumstances: ['disability need'],
-        goal: 'Attend a confidence-building group', firstContactDate: '2026-04-08', languageAccessNeeds: 'Step-free venue',
-        contactArrangement: 'not yet agreed',
-      },
-      {
-        caseId: 'CR-2026-015', worker: workerOne, name: 'Riley Example', date: '2026-05-21', project: 'Community Support',
-        area: 'Bristol', status: 'open', circumstances: ['other'], circumstancesOther: 'Support finding a local activity',
-        goal: 'Explore a community activity', firstContactDate: '2026-05-21', contactArrangement: 'contact as agreed',
-      },
-    ];
-    for (const record of records) {
-      const { rows } = await client.query(
-        `INSERT INTO cases(case_id,worker_id,status,source,form_data_enc,created_by,recorded_by,completed_at)
-         VALUES($1,$2,$3,'paper',$4,$5,$5,$6)
-         ON CONFLICT(case_id) DO UPDATE SET form_data_enc=EXCLUDED.form_data_enc
-         RETURNING id,case_id`,
-        [
-          record.caseId,
-          record.worker.id,
-          record.status,
-          encrypt({ ...record, workerId: record.worker.id, source: 'paper' }),
-          admin.id,
-          record.status === 'closed' ? '2026-06-30' : null,
-        ],
-      );
-      const casePk = rows[0].id;
-      const support = {
-        contactDate: record.date,
-        type: record.status === 'referred' ? 'referral' : 'advice',
-        description: 'Discussed the person’s priorities and agreed an appropriate next step.',
-        result: record.status === 'referred' ? 'referral made' : 'details given',
-      };
-      await client.query(
-        `INSERT INTO support_logs(case_id,payload_enc,contact_date,created_by)
-         SELECT $1,$2,$3,$4 WHERE NOT EXISTS (SELECT 1 FROM support_logs WHERE case_id=$1)`,
-        [casePk, encrypt(support), record.date, record.worker.id],
-      );
-      await client.query(
-        `INSERT INTO outcomes(case_id,payload_enc,review_date,completed_by)
-         VALUES($1,$2,$3,$4) ON CONFLICT(case_id) DO NOTHING`,
-        [
-          casePk,
-          encrypt({
-            reviewDate: '2026-06-30', completedBy: record.worker.name,
-            result: record.status === 'closed' ? 'met' : 'too early',
-            whatChanged: record.status === 'closed' ? 'The person attended the agreed activity.' : 'The person is considering their options.',
-            feedback: '', evidence: ['person’s account'], evidenceReference: '', evidenceLocation: '',
-            outstandingNeeds: '', nextContactDate: '2026-07-14',
-          }),
-          '2026-06-30',
-          record.worker.id,
-        ],
-      );
+  await fs.mkdir(config.uploadDir, { recursive: true, mode: 0o700 });
+  for (const record of records) {
+    const written = [];
+    try {
+      const created = await inTransaction(async (client) => {
+        const { rows } = await client.query(
+          'INSERT INTO records(cr_id, name, created_by) VALUES ($1, $2, $3) ON CONFLICT (cr_id) DO NOTHING RETURNING id',
+          [record.crId, record.name, ids.admin],
+        );
+        if (!rows[0]) return false;
+        for (const file of record.files) {
+          const storedName = crypto.randomUUID();
+          await fs.writeFile(path.join(config.uploadDir, storedName), file.bytes, { mode: 0o600, flag: 'wx' });
+          written.push(storedName);
+          await client.query(
+            `INSERT INTO files(record_id, type, original_name, stored_name, mime_type, size, uploaded_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [rows[0].id, file.type, file.name, storedName, file.mime, file.bytes.length, ids.admin],
+          );
+        }
+        return true;
+      });
+      console.log(created ? `Record ${record.crId} created with ${record.files.length} file(s)` : `Record ${record.crId} already exists, left as it is`);
+    } catch (error) {
+      for (const name of written) await fs.unlink(path.join(config.uploadDir, name)).catch(() => {});
+      throw error;
     }
-
-    await client.query(
-      `INSERT INTO yearly_counters(kind,year,last_number) VALUES('case',2026,15)
-       ON CONFLICT(kind,year) DO UPDATE SET last_number=greatest(yearly_counters.last_number,15)`,
-    );
-    const certificateDetails = {
-      recipientType: 'client', name: 'Casey Example', course: 'Confidence and Job Readiness Classes',
-      date: '2026-06-30', startDate: '2026-06-01', endDate: '2026-06-30', hours: 8,
-      issuedBy: admin.name,
-    };
-    const caseRecord = await client.query("SELECT id FROM cases WHERE case_id='CR-2026-014'");
-    await client.query(
-      `INSERT INTO certificates(certificate_id,recipient_type,case_id,details_enc,issued_by)
-       VALUES('CERT-2026-001','client',$1,$2,$3) ON CONFLICT(certificate_id) DO NOTHING`,
-      [caseRecord.rows[0].id, encrypt(certificateDetails), admin.id],
-    );
-    await client.query(
-      `INSERT INTO yearly_counters(kind,year,last_number) VALUES('certificate',2026,1)
-       ON CONFLICT(kind,year) DO UPDATE SET last_number=greatest(yearly_counters.last_number,1)`,
-    );
-  });
-  console.log('Seeded fictional users, five cases, support logs, outcomes and one certificate.');
-  console.log('Admin: admin@communityrise.local | Safeguarding: safeguarding@communityrise.local');
-  console.log('Support workers: jordan@communityrise.local and taylor@communityrise.local');
+  }
 } finally {
   await pool.end();
 }

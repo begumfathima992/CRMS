@@ -34,14 +34,6 @@ if (!databaseUrl) {
   }
 }
 
-const encryptionKey = process.env.ENCRYPTION_KEY ?? '';
-const encryptionBytes = Buffer.from(encryptionKey, 'base64').length;
-if (!encryptionKey.startsWith('replace_') && encryptionBytes === 32) {
-  pass('ENCRYPTION_KEY', 'present and decodes to 32 bytes');
-} else {
-  fail('ENCRYPTION_KEY', `must be set to Base64 for exactly 32 bytes (currently decodes to ${encryptionBytes})`);
-}
-
 const jwtSecret = process.env.JWT_SECRET ?? '';
 if (!jwtSecret.startsWith('replace_') && jwtSecret.length >= 32) {
   pass('JWT_SECRET', 'present and at least 32 characters');
@@ -100,6 +92,11 @@ if (connected) {
       fail('Seeded admin', 'cannot check because the users table is missing');
     } else {
       pass('Users table', 'exists');
+      for (const name of ['records', 'files']) {
+        const found = await pool.query('SELECT to_regclass($1) AS table_name', [`public.${name}`]);
+        if (found.rows[0].table_name) pass(`${name} table`, 'exists');
+        else fail(`${name} table`, 'missing; run npm run migrate');
+      }
       const admin = await pool.query(
         "SELECT password_hash FROM users WHERE lower(email)='admin@communityrise.local' AND role='admin' AND active=true",
       );

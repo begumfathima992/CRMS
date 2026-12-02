@@ -1,31 +1,37 @@
-# Community Rise Charity Record Management System
+# Community Rise records
 
-A local-first case management application for Community Rise (registered charity no. 1220618). It includes a React/Vite client, Express API, PostgreSQL migrations, role-based access, encrypted case text and document storage, paper/PDF workflows, certificates, aggregate reporting, audit events and retention tools.
+A small, private app for Community Rise staff. Each record has:
+
+1. a **CR ID**, typed in by staff in the format `CR-2026-011`
+2. the person's **name**
+3. the completed **support record form** (PDF, JPG or PNG)
+4. any number of **certificates** (PDF, JPG or PNG)
+
+Staff sign in, find a record by its CR ID, preview or download its files, and create, edit or delete records. Admins can also manage user accounts.
+
+Stack: React (Vite) + Express + PostgreSQL.
+
+> The full case-management version of this app is on the git branch `main` (tag `full-crms`). This simple version is on the branch `simple-crms`.
 
 ## Requirements
 
-- Node.js 20.19+ (Node.js 22+ recommended)
-- npm 10+
-- PostgreSQL 14+
+- Node.js 20.19 or newer (22+ recommended) and npm 10+
+- PostgreSQL 14 or newer
 
-## Local setup
+## Set up
 
-1. Create a PostgreSQL database and user, for example:
+1. Create the database:
 
    ```sh
    createdb community_rise_crms
    ```
 
-2. Copy `.env.example` to `.env` in the project root. The server also accepts `server/.env` (which takes precedence) or an explicit `ENV_FILE` path. Set `DATABASE_URL` to your PostgreSQL connection string. For the default local setup, `postgresql:///community_rise_crms` uses your current macOS account's PostgreSQL role. Generate independent secrets:
+2. Copy `.env.example` to `.env` in the project folder. Every setting is explained in that file. At least:
+   - set `JWT_SECRET` to a long random value (`openssl rand -hex 48`)
+   - set `DATABASE_URL` if your database isn't the local default
+   - change `SEED_ADMIN_PASSWORD` and `SEED_STAFF_PASSWORD`
 
-   ```sh
-   openssl rand -base64 32
-   openssl rand -hex 48
-   ```
-
-   Put the first value in `ENCRYPTION_KEY` and the second in `JWT_SECRET`. `ENCRYPTION_KEY` must decode to exactly 32 bytes. Change all seed passwords before using the app beyond local development.
-
-3. Install dependencies, apply migrations, seed fictional data, then run the configuration check:
+3. Install, create the tables, add the sample data and check the setup:
 
    ```sh
    npm install
@@ -34,102 +40,70 @@ A local-first case management application for Community Rise (registered charity
    npm run check
    ```
 
-4. Start the API and client:
+## Run
 
-   ```sh
-   npm run dev
-   ```
+```sh
+npm run dev
+```
 
-   Open <http://localhost:5173>. The API listens on <http://localhost:3000>.
+Open <http://localhost:5173>. The API runs on port 3000; the Vite dev server forwards `/api` to it, so you only ever open port 5173.
 
-The app loads `server/.env` first if present, then the project-root `.env` for values not already set (or uses `ENV_FILE` if set). Migrations are recorded in `schema_migrations`. `npm run check` reports the status of environment settings, PostgreSQL, migrations, the users table, and the bcrypt-hashed seed admin. Uploaded files are written to `UPLOAD_DIR`, outside the public web root, and encrypted using the application encryption key.
+### Default logins (from `npm run seed`)
 
-### Open the app from another device on your local network
+| Role  | Email                       | Password                          |
+| ----- | --------------------------- | --------------------------------- |
+| Admin | `admin@communityrise.local` | the value of `SEED_ADMIN_PASSWORD` |
+| Staff | `staff@communityrise.local` | the value of `SEED_STAFF_PASSWORD` |
 
-1. Find the Mac's current LAN IP, for example:
+With an unchanged `.env.example` these are `ChangeMeAdmin!2026` and `ChangeMeStaff!2026`. **Change them before entering real data.** Running the seed again resets these two accounts to the seed passwords.
+
+The seed also adds three fictional records, `CR-2026-011` to `CR-2026-013`, with sample forms and certificates.
+
+## Open the app from another device on the same network
+
+1. Find this computer's network address (macOS):
 
    ```sh
    ipconfig getifaddr en0
    ```
 
-2. Add both origins to `CLIENT_URL` in the `.env` file:
+2. Make sure that address, with port 5173, is in `CLIENT_URL` in `.env`, for example:
 
    ```env
    CLIENT_URL=http://localhost:5173,http://192.168.1.141:5173
    ```
 
-   Replace `192.168.1.141` with the IP reported by your Mac. Restart `npm run dev` after changing the setting.
+3. Restart `npm run dev`. On the phone or tablet (same Wi-Fi), open `http://192.168.1.141:5173`. If macOS asks whether to allow incoming connections for Node, allow it.
 
-3. Ensure the Mac and phone/tablet are on the same network and allow incoming connections to Vite port `5173` in the macOS firewall if prompted. Open `http://<MAC-LAN-IP>:5173` on the other device. Vite listens on network interfaces and proxies `/api` to the local Express server on port `3000`; the browser does not need to call the API directly.
+If sign-in fails from another device, the API log prints the rejected address next to a request ID. Add that exact address to `CLIENT_URL` and restart. The dev server always uses port 5173. If something else is using that port it stops with an error rather than switching to another port that `CLIENT_URL` wouldn't allow.
 
-If CORS rejects a request, the API log prints the rejected origin beside its request ID. Add that exact scheme, host and port to `CLIENT_URL`, then restart the API; do not use a wildcard origin.
+## Using the app
 
-The local HTTP session cookie uses `SameSite=Lax` and does not set `Secure` outside production. Production deployments must use HTTPS.
+- **Home:** type a CR ID in **Enter CR ID** (lower case and spaces are fine, e.g. `cr-2026-011`). Below it is the list of all records, newest first.
+- **Record:** shows the name, a preview of the form and every certificate, each with a **Download** button, plus **Edit** and **Delete** (Delete asks "Are you sure?" first).
+- **New / Edit record:** CR ID, name, form and certificates. When editing, a new form replaces the old one, new certificates are added, and ticked certificates are removed. The CR ID can be corrected; the same checks apply.
+- **Users** (admins only): add users, reset passwords, deactivate or reactivate accounts.
 
-## Seed accounts
+CR ID rules: `CR-` + four-digit year + `-` + three or more digits (`CR-2026-011`, `CR-2026-1000`). It is saved in upper case without spaces and must be unique ("CR-2026-011 is already used"). Anything else gets "Use the format CR-2026-011".
 
-The seed command creates fictional records only:
+## Security
 
-| Role | Email | Password |
-| --- | --- | --- |
-| Admin | `admin@communityrise.local` | Value of `SEED_ADMIN_PASSWORD` |
-| Safeguarding lead | `safeguarding@communityrise.local` | Value of `SEED_SAFEGUARDING_PASSWORD` |
-| Support worker | `jordan@communityrise.local` | Value of `SEED_WORKER_PASSWORD` |
-| Support worker | `taylor@communityrise.local` | Value of `SEED_WORKER_PASSWORD` |
-
-For a fresh local `.env.example` copy, those passwords initially default to `ChangeMeAdmin!2026`, `ChangeMeSafe!2026`, and `ChangeMeWorker!2026` respectively. Change them before running the seed command outside an isolated local development environment.
-
-Seed worker IDs are `SW-001` and `SW-002`. The five sample cases are `CR-2026-011` through `CR-2026-015`, with support logs, outcomes and one participation certificate (`CERT-2026-001`). Seed passwords are read from `.env`; they are not hard-coded into user records.
+- Everything except signing in needs a logged-in user; files can only be viewed or downloaded when logged in. Nothing is public.
+- Passwords are hashed with bcrypt. Sessions are an httpOnly, `SameSite=Lax` cookie with a 30-minute idle timeout; the cookie is `Secure` only when `NODE_ENV=production` (use HTTPS there).
+- Sign-in is rate-limited (10 attempts per 15 minutes per address). `helmet` sets security headers. All SQL is parameterised.
+- Uploads must be PDF, JPG or PNG. This is checked from the file's contents, not its name. Each file can be up to 10 MB. Files are stored in `UPLOAD_DIR` under random names, outside the web root.
+- Server errors are logged in full with a request ID. The screen shows a short message with that request ID, never a stack trace.
+- Files are stored as uploaded, not encrypted. Keep `UPLOAD_DIR` and the database on encrypted, backed-up storage.
 
 ## Tests and build
 
-The server tests are PostgreSQL integration tests. Run migrations and seed the configured test database first, then:
+The server tests need the PostgreSQL database set up as above (`npm run migrate`). They create their own users and `CR-2099-…` records and remove them afterwards.
 
 ```sh
 npm test
 npm run build
 ```
 
-Tests create temporary worker/case rows and remove those rows afterward; the yearly counter remains advanced so allocated IDs are not reused. For safe isolation, point `DATABASE_URL` at a dedicated test database.
+## Deploying
 
-## Importing completed PDF forms
-
-**Cases › Import a completed PDF form** reads three versions of the paper form: the CRMS-generated form (A), the original 4-page `CR_Form.pdf` (B), and the 2-page `CR_Form_Short.pdf` (C, in both its 8×5 and 6×8 support-log layouts). The version is detected from the field names. The mappings are in `server/src/pdf/formMappings.js`.
-
-- The worker sees every imported value on a review screen and can correct it there. Nothing is saved until they confirm.
-- Dates are read as UK dates (DD/MM/YYYY, DD-MM-YYYY, D/M/YY). A date that can't be read is left empty, with a warning.
-- The form's case ID is kept only if it is in the `CR-YYYY-NNN` format and not already used. A case ID reserved for paper is filled in. Any other case ID gets a new one, with a warning.
-- Support-log columns the CRMS has no field for (minutes, £ value, evidence ref…) go into the log entry's notes.
-- A PDF with no fillable fields (printed, flattened or scanned) can be attached to a case as a scanned form instead.
-- Each import writes the PDF's field names (never their values) to the API log, with the request ID.
-
-Test fixtures with made-up data are in `server/fixtures/pdf`. To rebuild them, run `node scripts/build-pdf-fixtures.js` in `server`.
-
-## Roles
-
-- **Admin:** manage workers and safeguarding leads, access all cases, issue/revoke certificates, configure case numbering and retention, view audit events, and run aggregate reports.
-- **Support worker:** access only their assigned cases and case files; create/update case details, support logs and outcomes.
-- **Safeguarding lead:** access safeguarding records through the restricted-record lookup. Safeguarding details are encrypted in a separate table.
-
-All API routes except login and public certificate verification require a valid session. The session cookie is HTTP-only, same-site lax, and renewed on authenticated activity with a 30-minute idle expiry. Unexpected server errors are logged with a request ID; the UI displays that ID without exposing stack traces.
-
-## Data handling notes
-
-- Case form content, support logs, outcomes, safeguarding details, certificate details and uploaded scans use AES-256-GCM encryption at rest. The key must be backed up securely; without it encrypted data cannot be recovered.
-- Case IDs and certificate numbers are allocated transactionally with PostgreSQL conflict locks/counters and are not recycled when case content is deleted.
-- Reports and CSV exports contain counts only. Avoid adding names, contact details or case free text to report output.
-- Scanned attachments are restricted by file type and size and can only be downloaded by users who can access that case.
-- Safeguarding detail routes are restricted to the safeguarding-lead role. The ordinary case record contains only a restricted-record reference and alert information.
-- Set a suitable retention period with the admin settings page and review closed records before deleting their content.
-
-This application is a starting point, not a substitute for a Data Protection Impact Assessment, safeguarding procedures, access reviews, backups, incident response, and operational security review before real personal data is entered.
-
-## Deployment outline (Render or VPS)
-
-1. Provision PostgreSQL with encrypted storage, network restrictions, automated backups and a tested restore process.
-2. Deploy the server and client over HTTPS. Configure the reverse proxy to serve the built `client/dist` assets and route `/api` requests to the Express service; set `CLIENT_URL` to the exact HTTPS browser origin.
-3. Configure `DATABASE_URL`, unique `ENCRYPTION_KEY`, unique `JWT_SECRET`, `UPLOAD_DIR`, `MAX_UPLOAD_BYTES`, and strong seed passwords as managed secrets. Keep the upload directory on private persistent storage, not a public/static directory.
-4. Run `npm ci`, `npm run migrate`, and `npm run seed` as controlled deployment steps. Do not run the seed command on every application startup.
-5. Restrict database and upload storage access, enforce TLS, rotate credentials, monitor audit and server logs, and regularly test backups. Use a managed secrets store and limit production access to authorized operators.
-
-The development server is not itself a production reverse proxy. Configure your hosting platform to provide HTTPS, persistent private file storage and the `/api` routing described above.
+Serve `client/dist` and the API from the same HTTPS address (a reverse proxy sends `/api` to the Express server). Set `NODE_ENV=production`, set `CLIENT_URL` to the HTTPS address, keep `UPLOAD_DIR` on private, backed-up storage, and run `npm run migrate` on each deploy. Don't run `npm run seed` in production.

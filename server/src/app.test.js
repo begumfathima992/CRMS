@@ -1,312 +1,240 @@
+// Integration tests: they need PostgreSQL with migrations applied (npm run migrate).
+// They create their own users and CR-2099-* records and remove them afterwards.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { PDFDocument } from 'pdf-lib';
 import request from 'supertest';
 import { app } from './app.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 
-let worker;
-let otherWorker;
+const PDF = Buffer.from('%PDF-1.4\nfictional test form\n%%EOF\n');
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
+const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 let admin;
-let workerCookie;
+let staff;
 let adminCookie;
-const createdCaseIds = [];
+let staffCookie;
+const createdUserEmails = [];
+
+const cookieFor = (user) => `crms_session=${jwt.sign({ sub: user.id, role: user.role }, config.jwtSecret, { expiresIn: '10m' })}`;
+let counter = 100 + Math.floor(Math.random() * 800);
+const newCrId = () => `CR-2099-${String(counter++).padStart(3, '0')}${Math.floor(Math.random() * 10)}`;
+const binary = (req) => req.buffer(true).parse((res, callback) => {
+  const chunks = [];
+  res.on('data', (chunk) => chunks.push(chunk));
+  res.on('end', () => callback(null, Buffer.concat(chunks)));
+});
+const storedNames = async (recordId) => (await pool.query('SELECT stored_name FROM files WHERE record_id = $1', [recordId])).rows.map((row) => row.stored_name);
+const onDisk = (name) => fs.access(path.join(config.uploadDir, name)).then(() => true, () => false);
+
+function createRecord(cookie, fields, files = {}) {
+  const req = request(app).post('/api/records').set('Cookie', cookie);
+  for (const [key, value] of Object.entries(fields)) req.field(key, value);
+  if (files.form) req.attach('form', files.form, { filename: 'form.pdf', contentType: 'application/pdf' });
+  for (const [i, certificate] of (files.certificates ?? []).entries()) req.attach('certificates', certificate.bytes, certificate.name ?? `certificate-${i}.pdf`);
+  return req;
+}
 
 before(async () => {
-  const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const passwordHash = await bcrypt.hash('IntegrationTest-Only-Password-1!', 4);
-  const workerResult = await pool.query(
-    `INSERT INTO users(name,email,password_hash,role,worker_id) VALUES($1,$2,$3,'support_worker',$4) RETURNING id`,
-    ['Test Worker', `worker-${suffix}@test.local`, passwordHash, `T-${suffix}`],
-  );
-  const otherResult = await pool.query(
-    `INSERT INTO users(name,email,password_hash,role,worker_id) VALUES($1,$2,$3,'support_worker',$4) RETURNING id`,
-    ['Other Test Worker', `other-${suffix}@test.local`, passwordHash, `O-${suffix}`],
-  );
-  const adminResult = await pool.query("SELECT id FROM users WHERE email='admin@communityrise.local'");
-  assert.ok(adminResult.rows[0], 'seed the database before running integration tests');
-  worker = workerResult.rows[0];
-  otherWorker = otherResult.rows[0];
-  admin = adminResult.rows[0];
-  workerCookie = `crms_session=${jwt.sign({ sub: worker.id, role: 'support_worker' }, config.jwtSecret, { expiresIn: '10m' })}`;
-  adminCookie = `crms_session=${jwt.sign({ sub: admin.id, role: 'admin' }, config.jwtSecret, { expiresIn: '10m' })}`;
+  const hash = await bcrypt.hash('Integration-Test-Only-1!', 4);
+  const insert = async (role) => {
+    const email = `${role}-${suffix}@test.local`;
+    createdUserEmails.push(email);
+    return (await pool.query('INSERT INTO users(email, password_hash, role) VALUES ($1, $2, $3) RETURNING id, role', [email, hash, role])).rows[0];
+  };
+  admin = await insert('admin');
+  staff = await insert('staff');
+  adminCookie = cookieFor(admin);
+  staffCookie = cookieFor(staff);
 });
 
 after(async () => {
-  if (createdCaseIds.length) {
-    const files = await pool.query('SELECT stored_name FROM case_files WHERE case_id=ANY($1::bigint[])', [createdCaseIds]);
-    for (const file of files.rows) {
-      await fs.unlink(path.join(config.uploadDir, file.stored_name)).catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-    }
-    await pool.query('DELETE FROM support_logs WHERE case_id=ANY($1::bigint[])', [createdCaseIds]);
-    await pool.query('DELETE FROM outcomes WHERE case_id=ANY($1::bigint[])', [createdCaseIds]);
-    await pool.query('DELETE FROM safeguarding_records WHERE case_id=ANY($1::bigint[])', [createdCaseIds]);
-    await pool.query('DELETE FROM case_files WHERE case_id=ANY($1::bigint[])', [createdCaseIds]);
-    await pool.query('DELETE FROM cases WHERE id=ANY($1::bigint[])', [createdCaseIds]);
-  }
-  await pool.query("DELETE FROM yearly_counters WHERE kind='case' AND year=2091");
-  if (worker?.id) await pool.query('DELETE FROM users WHERE id=ANY($1::bigint[])', [[worker.id, otherWorker.id]]);
+  const { rows } = await pool.query("SELECT f.stored_name FROM files f JOIN records r ON r.id = f.record_id WHERE r.cr_id LIKE 'CR-2099-%'");
+  for (const row of rows) await fs.unlink(path.join(config.uploadDir, row.stored_name)).catch(() => {});
+  await pool.query("DELETE FROM records WHERE cr_id LIKE 'CR-2099-%'");
+  await pool.query('DELETE FROM users WHERE email = ANY($1) OR email LIKE $2', [createdUserEmails, `%-${suffix}@test.local`]);
   await pool.end();
 });
 
-test('parallel case saves allocate unique sequential case IDs', async () => {
-  const date = '2026-11-18';
-  const responses = await Promise.all(['One', 'Two'].map((name) =>
-    request(app).post('/api/cases').set('Cookie', workerCookie).send({ name, firstContactDate: date })));
-  assert.deepEqual(responses.map((response) => response.status), [201, 201]);
-  const ids = responses.map((response) => response.body.case_id).sort();
-  assert.equal(new Set(ids).size, 2);
-  assert.match(ids[0], /^CR-\d{4}-\d{3,}$/);
-  const { rows } = await pool.query('SELECT id FROM cases WHERE case_id=ANY($1::text[])', [ids]);
-  createdCaseIds.push(...rows.map((row) => row.id));
-});
-
-test('support workers cannot open another worker’s case or a safeguarding record', async () => {
-  const response = await request(app).post('/api/cases').set('Cookie', adminCookie).send({
-    name: 'Private Test Person',
-    firstContactDate: '2026-11-18',
-    workerId: Number(otherWorker.id),
-  });
-  assert.equal(response.status, 201);
-  createdCaseIds.push(response.body.id);
-  const forbiddenCase = await request(app).get(`/api/cases/${response.body.id}`).set('Cookie', workerCookie);
-  const forbiddenSafeguarding = await request(app).get(`/api/cases/${response.body.id}/safeguarding`).set('Cookie', workerCookie);
-  assert.equal(forbiddenCase.status, 403);
-  assert.equal(forbiddenSafeguarding.status, 403);
-});
-
-test('public certificate verification exposes only verification fields', async () => {
-  const response = await request(app).get('/api/public/verify/CERT-2026-001');
-  assert.equal(response.status, 200);
-  assert.deepEqual(Object.keys(response.body).sort(), ['course', 'date', 'name', 'valid']);
-  assert.equal(typeof response.body.valid, 'boolean');
-  assert.equal(typeof response.body.name, 'string');
-});
-
-test('login failures include a request ID without exposing stack details', async () => {
-  const response = await request(app).post('/api/auth/login').send({});
-  assert.equal(response.status, 400);
-  assert.match(response.headers['x-request-id'], /^[0-9a-f-]{36}$/i);
-  assert.equal(response.body.requestId, response.headers['x-request-id']);
-  assert.equal(JSON.stringify(response.body).includes(' at file:'), false);
-});
-
-test('LAN and localhost origins are allowed and local login cookies are usable over HTTP', async () => {
-  for (const origin of ['http://localhost:5173', 'http://192.168.1.141:5173']) {
-    const preflight = await request(app)
-      .options('/api/auth/login')
-      .set('Origin', origin)
-      .set('Access-Control-Request-Method', 'POST');
-    assert.equal(preflight.status, 204);
-    assert.equal(preflight.headers['access-control-allow-origin'], origin);
-  }
-  const login = await request(app).post('/api/auth/login').send({
-    email: 'admin@communityrise.local',
-    password: process.env.SEED_ADMIN_PASSWORD ?? 'ChangeMeAdmin!2026',
-  });
-  assert.equal(login.status, 200);
-  const cookie = login.headers['set-cookie'].find((value) => value.startsWith('crms_session='));
-  assert.match(cookie, /HttpOnly/i);
-  assert.match(cookie, /SameSite=Lax/i);
-  if (process.env.NODE_ENV !== 'production') assert.doesNotMatch(cookie, /;\s*Secure/i);
-});
-
-test('disallowed CORS origins are logged with the request ID', async () => {
-  const origin = 'http://untrusted.example:5173';
-  const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
-  let response;
-  try {
-    response = await request(app).get('/api/auth/me').set('Origin', origin);
-  } finally {
-    console.warn = originalWarn;
-  }
-  assert.equal(response.status, 403);
-  assert.equal(response.body.requestId, response.headers['x-request-id']);
-  assert.ok(warnings.some((warning) => warning.includes(response.body.requestId) && warning.includes(origin)));
-});
-
-test('blank two-page form is fillable and imports recognized fields for review', async () => {
-  const blank = await request(app)
-    .get('/api/documents/blank')
-    .set('Cookie', workerCookie)
-    .buffer(true)
-    .parse((response, callback) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => callback(null, Buffer.concat(chunks)));
-    });
-  assert.equal(blank.status, 200);
-  assert.equal(blank.headers['content-type'], 'application/pdf');
-  assert.equal(blank.body.subarray(0, 5).toString(), '%PDF-');
-  const document = await PDFDocument.load(blank.body);
-  assert.equal(document.getPageCount(), 2);
-  const imported = await request(app)
-    .post('/api/documents/import')
-    .set('Cookie', workerCookie)
-    .attach('file', blank.body, { filename: 'blank-form.pdf', contentType: 'application/pdf' });
-  assert.equal(imported.status, 200);
-  assert.equal(imported.body.status, 'ok');
-  assert.equal(imported.body.version.id, 'A');
-  assert.equal(imported.body.matchedCount, imported.body.fieldCount);
-});
-
-test('case scans are encrypted on disk and decrypt for an authorized download', async () => {
-  assert.ok(createdCaseIds[0], 'case ID allocation test runs first');
-  const content = Buffer.from('%PDF-1.7\nfictional scan');
-  const uploaded = await request(app)
-    .post(`/api/cases/${createdCaseIds[0]}/files`)
-    .set('Cookie', workerCookie)
-    .attach('file', content, { filename: 'private-scan.pdf', contentType: 'application/pdf' });
-  assert.equal(uploaded.status, 201);
-  const { rows } = await pool.query('SELECT stored_name FROM case_files WHERE case_id=$1', [createdCaseIds[0]]);
-  const encrypted = await fs.readFile(path.join(config.uploadDir, rows[0].stored_name));
-  assert.equal(encrypted.includes(content), false);
-  const downloaded = await request(app)
-    .get(`/api/cases/${createdCaseIds[0]}/files/${uploaded.body.id}`)
-    .set('Cookie', workerCookie)
-    .buffer(true)
-    .parse((response, callback) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => callback(null, Buffer.concat(chunks)));
-    });
-  assert.equal(downloaded.status, 200);
-  assert.deepEqual(downloaded.body, content);
-});
-
-test('filled case and certificate PDFs are generated', async () => {
-  const casePdf = await request(app)
-    .get(`/api/cases/${createdCaseIds[0]}/pdf`)
-    .set('Cookie', workerCookie)
-    .buffer(true)
-    .parse((response, callback) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => callback(null, Buffer.concat(chunks)));
-    });
-  assert.equal(casePdf.status, 200);
-  assert.ok((await PDFDocument.load(casePdf.body)).getPageCount() >= 1);
-
-  const certificatePdf = await request(app)
-    .get('/api/certificates/CERT-2026-001/pdf')
-    .set('Cookie', adminCookie)
-    .buffer(true)
-    .parse((response, callback) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => callback(null, Buffer.concat(chunks)));
-    });
-  assert.equal(certificatePdf.status, 200);
-  assert.equal((await PDFDocument.load(certificatePdf.body)).getPageCount(), 1);
-});
-
-const fixture = (name) => fs.readFile(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'fixtures', 'pdf', name));
-const unusedTestCaseId = async () => {
-  // A far-future year keeps test IDs away from real numbering.
-  for (;;) {
-    const id = `CR-2091-${String(100 + Math.floor(Math.random() * 900))}`;
-    const { rows } = await pool.query('SELECT 1 FROM cases WHERE case_id=$1', [id]);
-    if (!rows[0]) return id;
-  }
-};
-
-test('PDF import previews each form version and logs field names (never values) with the request ID', async (t) => {
-  const logged = [];
-  t.mock.method(console, 'info', (...args) => logged.push(args.join(' ')));
-  for (const [file, version] of [['version-a.pdf', 'A'], ['version-b.pdf', 'B'], ['version-c-5col.pdf', 'C'], ['version-c-8col.pdf', 'C']]) {
-    const response = await request(app).post('/api/documents/import').set('Cookie', workerCookie)
-      .attach('file', await fixture(file), { filename: file, contentType: 'application/pdf' });
-    assert.equal(response.status, 200, file);
-    assert.equal(response.body.status, 'ok', file);
-    assert.equal(response.body.version.id, version, file);
+test('a logged-out user can’t list, search, create, view or download anything', async () => {
+  const created = await createRecord(staffCookie, { crId: newCrId(), name: 'Logged Out Test' }, { form: PDF });
+  const fileId = created.body.files[0].id;
+  for (const url of ['/api/records', `/api/records/${created.body.id}`, `/api/records/by-cr-id/${created.body.crId}`, `/api/files/${fileId}`, `/api/files/${fileId}?download=1`]) {
+    const response = await request(app).get(url);
+    assert.equal(response.status, 401, url);
     assert.equal(response.body.requestId, response.headers['x-request-id']);
-    // Support workers always save to their own caseload.
-    assert.equal(String(response.body.case.workerId), String(worker.id));
-    const line = logged.find((entry) => entry.includes(response.body.requestId));
-    assert.ok(line, `log line for ${file}`);
-    assert.match(line, /names=\[/);
-    assert.ok(!line.includes(response.body.case.name), 'personal values must not be logged');
   }
-  // Nothing is saved by a preview.
-  const { rows } = await pool.query("SELECT count(*)::int AS n FROM cases WHERE case_id LIKE 'CR-2031-%'");
-  assert.equal(rows[0].n, 0);
+  assert.equal((await request(app).post('/api/records').field('crId', newCrId()).field('name', 'x')).status, 401);
+  assert.equal((await request(app).delete(`/api/records/${created.body.id}`)).status, 401);
 });
 
-test('PDF import of a flattened PDF explains it and is logged with zero fields', async (t) => {
-  const logged = [];
-  t.mock.method(console, 'info', (...args) => logged.push(args.join(' ')));
-  const response = await request(app).post('/api/documents/import').set('Cookie', workerCookie)
-    .attach('file', await fixture('flattened.pdf'), { filename: 'flat.pdf', contentType: 'application/pdf' });
-  assert.equal(response.status, 200);
-  assert.equal(response.body.status, 'no_fields');
-  assert.match(response.body.message, /^This PDF has no fillable fields\. It may have been printed or scanned\./);
-  assert.ok(logged.some((entry) => entry.includes(response.body.requestId) && entry.includes('fields=0')));
+test('staff can’t use the admin pages; admins can manage users', async () => {
+  assert.equal((await request(app).get('/api/users').set('Cookie', staffCookie)).status, 403);
+  assert.equal((await request(app).post('/api/users').set('Cookie', staffCookie).send({ email: 'x@test.local', role: 'admin', password: 'x'.repeat(12) })).status, 403);
+  assert.equal((await request(app).patch(`/api/users/${staff.id}`).set('Cookie', staffCookie).send({ active: false })).status, 403);
+
+  const email = `new-${suffix}@test.local`;
+  const created = await request(app).post('/api/users').set('Cookie', adminCookie).send({ email, role: 'staff', password: 'A-long-enough-pw-1' });
+  assert.equal(created.status, 201);
+  assert.equal((await request(app).post('/api/users').set('Cookie', adminCookie).send({ email, role: 'staff', password: 'A-long-enough-pw-1' })).status, 409);
+  const reset = await request(app).patch(`/api/users/${created.body.id}`).set('Cookie', adminCookie).send({ password: 'Another-long-pw-2' });
+  assert.equal(reset.status, 200);
+  const login = await request(app).post('/api/auth/login').send({ email, password: 'Another-long-pw-2' });
+  assert.equal(login.status, 200);
+  assert.match(login.headers['set-cookie'][0], /HttpOnly/);
+  assert.match(login.headers['set-cookie'][0], /SameSite=Lax/);
+  const deactivated = await request(app).patch(`/api/users/${created.body.id}`).set('Cookie', adminCookie).send({ active: false });
+  assert.equal(deactivated.body.active, false);
+  assert.equal((await request(app).post('/api/auth/login').send({ email, password: 'Another-long-pw-2' })).status, 401);
+  assert.equal((await request(app).patch(`/api/users/${admin.id}`).set('Cookie', adminCookie).send({ active: false })).status, 400);
 });
 
-test('confirming an import keeps an unused PDF case ID and saves logs and outcome together', async () => {
-  const caseId = await unusedTestCaseId();
-  const response = await request(app).post('/api/documents/import/confirm').set('Cookie', workerCookie).send({
-    caseId: caseId.toLowerCase(),
-    case: { name: 'Imported Test Person', firstContactDate: '2026-11-03', status: '', safeMethods: ['text'] },
-    supportLogs: [{ contactDate: '2026-11-04', type: 'food', description: 'Parcel', result: 'received', notes: 'Minutes: 45' }],
-    outcome: { result: 'partly met', reviewDate: '' },
+test('create: the CR ID is cleaned up, files are checked by content and stored under random names', async () => {
+  const crId = newCrId();
+  const response = await createRecord(staffCookie, { crId: ` ${crId.toLowerCase()}  `, name: '  Test Person ' }, {
+    form: PDF, certificates: [{ bytes: PDF, name: 'cert.pdf' }, { bytes: PNG, name: 'cert.png' }, { bytes: JPG, name: 'cert.jpg' }],
   });
   assert.equal(response.status, 201, JSON.stringify(response.body));
-  createdCaseIds.push(response.body.case.id);
-  assert.equal(response.body.case.case_id, caseId);
-  assert.equal(response.body.case.source, 'paper');
-  assert.deepEqual(response.body.warnings, []);
-  const logs = await request(app).get(`/api/cases/${response.body.case.id}/logs`).set('Cookie', workerCookie);
-  assert.equal(logs.body.length, 1);
-  assert.equal(logs.body[0].notes, 'Minutes: 45');
-  const outcome = await request(app).get(`/api/cases/${response.body.case.id}/outcome`).set('Cookie', workerCookie);
-  assert.equal(outcome.body.result, 'partly met');
-});
-
-test('confirming an import with a used or malformed case ID creates a new ID and warns', async () => {
-  const { rows } = await pool.query("SELECT case_id FROM cases WHERE status <> 'paper_reserved' LIMIT 1");
-  for (const caseId of [rows[0].case_id, 'Case 11']) {
-    const response = await request(app).post('/api/documents/import/confirm').set('Cookie', workerCookie).send({
-      caseId, case: { name: 'Imported Test Person', firstContactDate: '2026-11-03' },
-    });
-    assert.equal(response.status, 201, JSON.stringify(response.body));
-    createdCaseIds.push(response.body.case.id);
-    assert.notEqual(response.body.case.case_id, caseId);
-    assert.match(response.body.case.case_id, /^CR-\d{4}-\d{3,}$/);
-    assert.equal(response.body.warnings.length, 1);
+  assert.equal(response.body.crId, crId);
+  assert.equal(response.body.name, 'Test Person');
+  assert.deepEqual(response.body.files.map((file) => [file.type, file.mimeType]), [
+    ['form', 'application/pdf'], ['certificate', 'application/pdf'], ['certificate', 'image/png'], ['certificate', 'image/jpeg'],
+  ]);
+  for (const name of await storedNames(response.body.id)) {
+    assert.match(name, /^[0-9a-f-]{36}$/);
+    assert.ok(await onDisk(name));
   }
 });
 
-test('the preview reports whether the PDF case ID is unused, reserved or taken', async () => {
-  const reserved = await request(app).post('/api/cases/paper-reserve').set('Cookie', workerCookie).send({});
-  assert.equal(reserved.status, 201);
-  createdCaseIds.push(reserved.body.id);
-  const pdf = await (await import('./pdf/blankForm.js')).buildBlankForm({ caseId: reserved.body.caseId });
-  pdf.getForm().getTextField('name').setText('Reserved Test Person');
-  pdf.getForm().getTextField('firstContactDate').setText('03/11/2026');
-  const preview = await request(app).post('/api/documents/import').set('Cookie', workerCookie)
-    .attach('file', Buffer.from(await pdf.save()), { filename: 'reserved.pdf', contentType: 'application/pdf' });
-  assert.equal(preview.body.caseId.state, 'reserved');
-  assert.equal(preview.body.caseId.use, reserved.body.caseId);
+test('create: format, name, file type and size are checked', async () => {
+  const bad = await createRecord(staffCookie, { crId: 'CR-26-11', name: 'Test' });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.error, 'Use the format CR-2026-011');
+  assert.equal((await createRecord(staffCookie, { crId: newCrId(), name: '  ' })).status, 400);
 
-  const confirmed = await request(app).post('/api/documents/import/confirm').set('Cookie', workerCookie).send({
-    caseId: preview.body.caseId.use, case: preview.body.case,
+  const fake = await createRecord(staffCookie, { crId: newCrId(), name: 'Test' }, { form: Buffer.from('not really a pdf') });
+  assert.equal(fake.status, 400);
+  assert.match(fake.body.error, /isn’t a PDF, JPG or PNG/);
+
+  const big = Buffer.concat([PDF, Buffer.alloc(config.maxUploadBytes)]);
+  const tooBig = await createRecord(staffCookie, { crId: newCrId(), name: 'Test' }, { form: big });
+  assert.equal(tooBig.status, 413);
+  assert.equal(tooBig.body.error, 'Each file must be 10 MB or smaller.');
+});
+
+test('create: a duplicate CR ID is rejected and nothing is saved', async () => {
+  const crId = newCrId();
+  assert.equal((await createRecord(staffCookie, { crId, name: 'First' })).status, 201);
+  const filesBefore = (await fs.readdir(config.uploadDir)).length;
+  const duplicate = await createRecord(staffCookie, { crId: crId.toLowerCase(), name: 'Second' }, { form: PDF });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error, `${crId} is already used`);
+  assert.equal((await fs.readdir(config.uploadDir)).length, filesBefore);
+});
+
+test('read: the list shows CR ID, name, form yes/no and certificate count, newest first', async () => {
+  const older = await createRecord(staffCookie, { crId: newCrId(), name: 'Older' }, { form: PDF });
+  const newer = await createRecord(staffCookie, { crId: newCrId(), name: 'Newer' }, { certificates: [{ bytes: PDF }, { bytes: PNG, name: 'c.png' }] });
+  const list = await request(app).get('/api/records').set('Cookie', staffCookie);
+  assert.equal(list.status, 200);
+  const ids = list.body.map((row) => row.id);
+  assert.ok(ids.indexOf(newer.body.id) < ids.indexOf(older.body.id));
+  const row = list.body.find((item) => item.id === newer.body.id);
+  assert.deepEqual({ crId: row.crId, name: row.name, hasForm: row.hasForm, certificateCount: row.certificateCount },
+    { crId: newer.body.crId, name: 'Newer', hasForm: false, certificateCount: 2 });
+  assert.equal(list.body.find((item) => item.id === older.body.id).hasForm, true);
+});
+
+test('search by CR ID accepts lower case and spaces, and says when nothing is found', async () => {
+  const crId = newCrId();
+  const created = await createRecord(staffCookie, { crId, name: 'Search Test' }, { form: PDF, certificates: [{ bytes: PNG, name: 'c.png' }] });
+  const found = await request(app).get(`/api/records/by-cr-id/${encodeURIComponent(` ${crId.toLowerCase()} `)}`).set('Cookie', staffCookie);
+  assert.equal(found.status, 200);
+  assert.equal(found.body.id, created.body.id);
+  assert.equal(found.body.name, 'Search Test');
+  assert.equal(found.body.files.length, 2);
+
+  const missing = await request(app).get('/api/records/by-cr-id/cr-2099-000000').set('Cookie', staffCookie);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error, 'No record found for CR-2099-000000');
+  const malformed = await request(app).get('/api/records/by-cr-id/hello').set('Cookie', staffCookie);
+  assert.equal(malformed.body.error, 'Use the format CR-2026-011');
+});
+
+test('files can be previewed inline and downloaded by a logged-in user', async () => {
+  const created = await createRecord(staffCookie, { crId: newCrId(), name: 'File Test' }, { form: PDF });
+  const fileId = created.body.files[0].id;
+  const preview = await binary(request(app).get(`/api/files/${fileId}`).set('Cookie', staffCookie));
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers['content-type'], 'application/pdf');
+  assert.match(preview.headers['content-disposition'], /^inline; filename="form\.pdf"/);
+  assert.deepEqual(preview.body, PDF);
+  const download = await binary(request(app).get(`/api/files/${fileId}?download=1`).set('Cookie', staffCookie));
+  assert.match(download.headers['content-disposition'], /^attachment; filename="form\.pdf"/);
+});
+
+test('update: change CR ID and name, replace the form, add and remove certificates', async () => {
+  const created = await createRecord(staffCookie, { crId: newCrId(), name: 'Before' }, {
+    form: PDF, certificates: [{ bytes: PDF, name: 'keep.pdf' }, { bytes: PNG, name: 'remove.png' }],
   });
-  assert.equal(confirmed.status, 201, JSON.stringify(confirmed.body));
-  assert.equal(confirmed.body.case.id, reserved.body.id, 'fills the reserved case instead of creating another');
-  assert.equal(confirmed.body.case.status, 'open');
+  const oldForm = created.body.files.find((file) => file.type === 'form');
+  const removeMe = created.body.files.find((file) => file.originalName === 'remove.png');
+  const [oldFormStored] = (await pool.query('SELECT stored_name FROM files WHERE id = $1', [oldForm.id])).rows.map((row) => row.stored_name);
+  const [removedStored] = (await pool.query('SELECT stored_name FROM files WHERE id = $1', [removeMe.id])).rows.map((row) => row.stored_name);
+  const newId = newCrId();
 
-  const again = await request(app).post('/api/documents/import').set('Cookie', workerCookie)
-    .attach('file', Buffer.from(await pdf.save()), { filename: 'reserved.pdf', contentType: 'application/pdf' });
-  assert.equal(again.body.caseId.state, 'new');
-  assert.ok(again.body.warnings.some((warning) => warning.includes('already used')));
+  const updated = await request(app).put(`/api/records/${created.body.id}`).set('Cookie', staffCookie)
+    .field('crId', newId.toLowerCase()).field('name', 'After').field('removeFileIds', String(removeMe.id))
+    .attach('form', PDF, { filename: 'new-form.pdf', contentType: 'application/pdf' })
+    .attach('certificates', JPG, 'added.jpg');
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  assert.equal(updated.body.crId, newId);
+  assert.equal(updated.body.name, 'After');
+  assert.deepEqual(updated.body.files.map((file) => file.originalName).sort(), ['added.jpg', 'keep.pdf', 'new-form.pdf']);
+  assert.equal(await onDisk(oldFormStored), false, 'replaced form is deleted from disk');
+  assert.equal(await onDisk(removedStored), false, 'removed certificate is deleted from disk');
+});
+
+test('update: a duplicate or badly formatted CR ID is rejected and nothing changes', async () => {
+  const first = await createRecord(staffCookie, { crId: newCrId(), name: 'First' });
+  const second = await createRecord(staffCookie, { crId: newCrId(), name: 'Second' });
+  const duplicate = await request(app).put(`/api/records/${second.body.id}`).set('Cookie', staffCookie)
+    .field('crId', ` ${first.body.crId.toLowerCase()}`).field('name', 'Changed');
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error, `${first.body.crId} is already used`);
+  const malformed = await request(app).put(`/api/records/${second.body.id}`).set('Cookie', staffCookie).field('crId', 'CR-2026-1').field('name', 'Changed');
+  assert.equal(malformed.body.error, 'Use the format CR-2026-011');
+  const unchanged = await request(app).get(`/api/records/${second.body.id}`).set('Cookie', staffCookie);
+  assert.equal(unchanged.body.crId, second.body.crId);
+  assert.equal(unchanged.body.name, 'Second');
+  // Saving a record with its own CR ID is not a duplicate.
+  const same = await request(app).put(`/api/records/${second.body.id}`).set('Cookie', staffCookie).field('crId', second.body.crId).field('name', 'Renamed');
+  assert.equal(same.status, 200);
+});
+
+test('delete removes the record and its files', async () => {
+  const created = await createRecord(staffCookie, { crId: newCrId(), name: 'Delete Me' }, { form: PDF, certificates: [{ bytes: PNG, name: 'c.png' }] });
+  const names = await storedNames(created.body.id);
+  assert.equal((await request(app).delete(`/api/records/${created.body.id}`).set('Cookie', staffCookie)).status, 204);
+  assert.equal((await request(app).get(`/api/records/${created.body.id}`).set('Cookie', staffCookie)).status, 404);
+  assert.equal((await request(app).get(`/api/files/${created.body.files[0].id}`).set('Cookie', staffCookie)).status, 404);
+  for (const name of names) assert.equal(await onDisk(name), false);
+  assert.equal((await request(app).delete(`/api/records/${created.body.id}`).set('Cookie', staffCookie)).status, 404);
+});
+
+test('errors carry a request ID and never a stack trace; LAN origin is allowed', async () => {
+  const response = await request(app).get('/api/records/not-a-number').set('Cookie', staffCookie);
+  assert.equal(response.status, 404);
+  assert.equal(response.body.requestId, response.headers['x-request-id']);
+  assert.doesNotMatch(JSON.stringify(response.body), /at .*\.js/);
+  for (const origin of ['http://localhost:5173', 'http://192.168.1.141:5173']) {
+    const preflight = await request(app).options('/api/auth/login').set('Origin', origin).set('Access-Control-Request-Method', 'POST');
+    assert.equal(preflight.headers['access-control-allow-origin'], origin);
+  }
+  assert.equal((await request(app).get('/api/auth/me').set('Origin', 'http://evil.example')).status, 403);
 });
