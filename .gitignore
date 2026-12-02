@@ -1,0 +1,6 @@
+node_modules/
+client/dist/
+server/uploads/
+.env
+.DS_Store
+coverage/
