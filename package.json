@@ -12,7 +12,8 @@
     "migrate": "npm run migrate --workspace server",
     "seed": "npm run seed --workspace server --",
     "check": "npm run check --workspace server",
-    "test": "npm run test --workspace server && npm run test --workspace client"
+    "test": "npm run test --workspace server && npm run test --workspace client",
+    "create-admin": "npm run create-admin --workspace server"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

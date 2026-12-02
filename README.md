@@ -59,6 +59,18 @@ With an unchanged `.env.example` these are `ChangeMeAdmin!2026` and `ChangeMeSta
 
 The seed also adds three fictional records, `CR-2026-011` to `CR-2026-013`, with sample forms and certificates.
 
+### Create or reset an admin
+
+```sh
+npm run create-admin
+```
+
+It asks for an email and a password (hidden, at least 10 characters) and makes that user an active admin. It creates the user if they don't exist, and otherwise sets the new password. It uses `DATABASE_URL` from `.env`. To create an admin on Render from your own computer:
+
+```sh
+DATABASE_URL='<Render External Database URL>?sslmode=require' npm run create-admin
+```
+
 ## Open the app from another device on the same network
 
 1. Find this computer's network address (macOS):
